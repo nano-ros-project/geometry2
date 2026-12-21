@@ -13,7 +13,10 @@ the nano-ros port of `tf2`, `tf2_geometry_msgs` and `tf2_eigen` (nano-ros RFC-01
 Each ported package has an `UPSTREAM.toml` beside its `package.xml`, naming every
 ported header as CARRIED (upstream's, byte for byte, hash recorded) or AUTHORED
 (nano-ros's, at upstream's path, with a note saying what it keeps and what it leaves
-out). Every package that is not ported (`tf2_ros` until it is, `tf2_py`, `test_tf2` and the rest) has a `COLCON_IGNORE`, so `vcs import` plus `colcon build` builds only what nano-ros supports.
+out). A ported package's `include/` holds only those headers: an upstream header the
+port does not carry is removed from this branch, so it cannot be reached from a
+consumer's include path (upstream's full tree stays on its tags for diffing).
+Every package that is not ported (`tf2_ros` until it is, `tf2_py`, `test_tf2` and the rest) has a `COLCON_IGNORE`, so `vcs import` plus `colcon build` builds only what nano-ros supports.
 
 The audience is nano-ros users. The packages build with colcon, rosup or plain CMake
 (`find_package(<pkg>)`, target `<pkg>::<pkg>`), but a ROS user not on nano-ros is not a
@@ -23,8 +26,8 @@ supported consumer.
 
 `.github/workflows/nros.yml`, one required check (`nros`):
 
-- **manifest:** carried headers are upstream's, and each package installs exactly
-  its manifest's headers (`scripts/nros/check-port.py`);
+- **manifest:** carried headers are upstream's, each package's `include/` holds and
+  installs exactly its manifest's headers (`scripts/nros/check-port.py`);
 - **port:** each package's runtime test against the port, with g++ and clang++;
 - **install:** a plain CMake consumer finds the installed package;
 - **freestanding:** each package parses `-ffreestanding`, and `-nostdinc++` against

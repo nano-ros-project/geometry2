@@ -21,10 +21,17 @@ Refuses:
      in the manifest), when that tag is fetched;
   5. a package whose CMakeLists.txt install list (between the
      `nros:headers-begin` and `nros:headers-end` markers) is not exactly the
-     carried and authored headers.
+     carried and authored headers;
+  6. a file under a ported package's `include/` that the manifest does not
+     list. That directory is what a consumer puts on its include path, so an
+     unported upstream header left there is reachable, and an include of it
+     fails later on a target instead of failing to resolve. Upstream's full
+     tree stays on the upstream tags for diffing; this branch keeps only the
+     ported subset.
 
 A negative control runs first, on the normal path: an in-memory manifest with
-a wrong hash and an unlisted install entry must produce both refusals, so a
+a wrong hash, an unlisted install entry and an unlisted header must produce
+all three refusals, so a
 checker that stopped checking fails here instead of passing every tree.
 
 Run: python3 scripts/nros/check-port.py
@@ -57,7 +64,7 @@ def install_list(cmake_text: str) -> list[str] | None:
 
 
 def check(name: str, manifest: dict, files: dict[str, bytes], installed: list[str] | None,
-          at_tag: dict[str, bytes | None] | None) -> list[str]:
+          at_tag: dict[str, bytes | None] | None, present: list[str]) -> list[str]:
     errs: list[str] = []
     for key in REQUIRED:
         if not manifest.get(key):
@@ -88,14 +95,19 @@ def check(name: str, manifest: dict, files: dict[str, bytes], installed: list[st
             missing = sorted(set(want) - set(installed))
             errs.append(f"{name}: the CMake install list is not the ported headers "
                         f"(not in the manifest: {extra}; not installed: {missing})")
+    for path in sorted(set(present) - set(carried) - set(authored)):
+        errs.append(f"{name}: `{path}` is under include/ but not in UPSTREAM.toml; "
+                    "list it (carried or authored) or remove it from this branch")
     return errs
 
 
 def negative_control() -> None:
     manifest = {k: "x" for k in REQUIRED}
     manifest["carried"] = {"include/a.h": "0" * 64}
-    errs = check("control", manifest, {"include/a.h": b"a"}, ["include/a.h", "include/b.h"], None)
-    if not any("is not upstream's" in e for e in errs) or not any("install list" in e for e in errs):
+    errs = check("control", manifest, {"include/a.h": b"a"}, ["include/a.h", "include/b.h"], None,
+                 ["include/a.h", "include/c.h"])
+    if (not any("is not upstream's" in e for e in errs) or not any("install list" in e for e in errs)
+            or not any("`include/c.h` is under include/" in e for e in errs)):
         sys.exit(f"check-port: the negative control was not refused: {errs}")
 
 
@@ -128,12 +140,15 @@ def main() -> int:
         else:
             print(f"check-port: {name}: tag {tag!r} is not fetched; skipping the tag comparison "
                   "(the hashes are still checked)", file=sys.stderr)
-        errs += check(name, manifest, files, installed, at_tag)
+        tracked = git("ls-files", "-z", "--", f"{name}/include").stdout.decode().split("\0")
+        present = [t[len(name) + 1 :] for t in tracked if t]
+        errs += check(name, manifest, files, installed, at_tag, present)
     for e in errs:
         print(f"ERROR: {e}", file=sys.stderr)
     if errs:
         return 1
-    print(f"OK: {len(manifests)} port manifest(s) agree with their headers and install lists")
+    print(f"OK: {len(manifests)} port manifest(s) agree with their headers, include trees "
+          "and install lists")
     return 0
 
 
