@@ -1,0 +1,137 @@
+# nano-ros port CI (nano-ros RFC-0157 D6/D8). One required check, `nros`,
+# aggregating:
+#   manifest     -- carried headers are upstream's; each install list is its manifest's
+#   port         -- the runtime tests against the port, g++ and clang++
+#   install      -- the installed package configs resolve for a plain CMake consumer
+#   freestanding -- tf2 parses -ffreestanding, and -nostdinc++ on nano-ros's shims
+#   parity       -- the same runtime tests, unchanged, against ROS Humble's own packages
+name: nros
+
+on:
+  push:
+    branches: ["nros/**"]
+    tags: ["*-nros.*"]
+  pull_request:
+    branches: ["nros/**"]
+  workflow_dispatch:
+
+env:
+  # nano-ros commit the freestanding probe reads the minimal libc++ shims from.
+  # A nano-ros commit until the first release whose shims parse every port;
+  # then that release's tag.
+  NANO_ROS_REF: 302ee03f2ef274dc4ea2eea829bb687f88097563
+
+jobs:
+  manifest:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: python3 scripts/nros/check-port.py
+
+  port:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        cxx: [g++, clang++]
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libeigen3-dev
+      - name: tf2 and tf2_geometry_msgs (${{ matrix.cxx }})
+        run: |
+          ${{ matrix.cxx }} -std=c++17 -Wall -Wextra -Werror \
+            -Itf2/include -Itf2_geometry_msgs/include -Itf2/test/nros/tf2-msgs -Itf2/test/nros \
+            -o tf2_port_runtime tf2/test/nros/tf2_port_runtime.cpp -lm
+          ./tf2_port_runtime
+      - name: tf2_eigen, stock Eigen and the embedded configuration (${{ matrix.cxx }})
+        run: |
+          for defs in "" "-DEIGEN_NO_MALLOC -DEIGEN_DONT_VECTORIZE -DEIGEN_NO_IO"; do
+            echo "  - Eigen defines: ${defs:-none}"
+            # shellcheck disable=SC2086 # the defines are words
+            ${{ matrix.cxx }} -std=c++17 -O2 -Wall -Wextra -Werror $defs \
+              -Itf2/include -Itf2_eigen/include -Itf2/test/nros/tf2-msgs -isystem /usr/include/eigen3 \
+              -o tf2_eigen_port_runtime tf2_eigen/test/nros/tf2_eigen_port_runtime.cpp -lm
+            ./tf2_eigen_port_runtime
+          done
+
+  install:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libeigen3-dev
+      - name: install without ament, then find_package from a consumer
+        run: |
+          for pkg in tf2 tf2_geometry_msgs tf2_eigen; do
+            cmake -S "$pkg" -B "build/$pkg" -DCMAKE_PREFIX_PATH="$PWD/prefix"
+            cmake --install "build/$pkg" --prefix "$PWD/prefix"
+          done
+          cmake -S tf2/test/nros/consumer -B build/consumer -DCMAKE_PREFIX_PATH="$PWD/prefix"
+          cmake --build build/consumer
+          for pkg in tf2 tf2_geometry_msgs tf2_eigen; do
+            if grep -q "$PWD/$pkg/include" build/consumer/compile_commands.json; then
+              echo "ERROR: the consumer reached $pkg's source tree, not the installed package" >&2; exit 1
+            fi
+          done
+          ./build/consumer/tf2_consumer_runtime
+          ./build/consumer/tf2_eigen_consumer_runtime
+
+  freestanding:
+    # GCC 11 (jammy), the compiler nano-ros's own freestanding check runs.
+    # GCC 13's libstdc++ makes <cmath> hosted-only, so the host-libstdc++ arm
+    # differs by compiler; the shim arms are what a freestanding target
+    # actually compiles against.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/nano-ros
+          ref: ${{ env.NANO_ROS_REF }}
+          path: nano-ros
+          sparse-checkout: |
+            zephyr/cxx-compat
+            packages/boards/nros-board-threadx-qemu-riscv64/cxx-compat
+      - name: parse freestanding
+        run: |
+          for shim in "" nano-ros/packages/boards/nros-board-threadx-qemu-riscv64/cxx-compat nano-ros/zephyr/cxx-compat; do
+            flags=()
+            if [ -n "$shim" ]; then
+              test -d "$shim" || { echo "ERROR: $shim is missing from nano-ros@$NANO_ROS_REF" >&2; exit 1; }
+              flags=(-nostdinc++ -isystem "$shim")
+            fi
+            echo "  - ${shim:-host libstdc++}"
+            g++ -std=c++14 -ffreestanding -fno-exceptions -fno-rtti -Wall -Wextra -Werror "${flags[@]}" \
+              -Itf2/include -Itf2_geometry_msgs/include -Itf2/test/nros/tf2-msgs -Itf2/test/nros \
+              -fsyntax-only tf2/test/nros/tf2_freestanding_probe.cpp
+          done
+
+  parity:
+    runs-on: ubuntu-24.04
+    container: ros:humble-ros-base
+    steps:
+      - run: apt-get update && apt-get install -y --no-install-recommends ros-humble-tf2 ros-humble-tf2-geometry-msgs ros-humble-tf2-eigen libeigen3-dev
+      - uses: actions/checkout@v4
+      - name: runtime tests against ROS Humble's own packages
+        shell: bash
+        run: |
+          source /opt/ros/humble/setup.bash
+          for port in tf2 tf2_eigen; do
+            cmake -S tf2/test/nros/upstream-parity -B "build/$port" -DPORT="$port" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+            cmake --build "build/$port"
+            for pkg in tf2 tf2_geometry_msgs tf2_eigen; do
+              if grep -q "$GITHUB_WORKSPACE/$pkg/include" "build/$port/compile_commands.json"; then
+                echo "ERROR: $port's upstream build reached this repository's $pkg headers; it would check the port against itself" >&2; exit 1
+              fi
+            done
+            echo "  - $port's runtime test, against ROS Humble's $port:"
+            "./build/$port/${port}_upstream_runtime"
+          done
+
+  nros:
+    if: always()
+    needs: [manifest, port, install, freestanding, parity]
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          echo '${{ toJSON(needs) }}' | python3 -c 'import json,sys; n=json.load(sys.stdin); bad=[k for k,v in n.items() if v["result"]!="success"]; print("failed:", bad) if bad else print("all green"); sys.exit(1 if bad else 0)'
