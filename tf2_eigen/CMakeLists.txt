@@ -1,78 +1,54 @@
-cmake_minimum_required(VERSION 3.5)
-project(tf2_eigen)
+cmake_minimum_required(VERSION 3.16)
+project(tf2_eigen CXX)
 
-# Default to C++14
-if(NOT CMAKE_CXX_STANDARD)
-  set(CMAKE_CXX_STANDARD 14)
-endif()
-if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-  add_compile_options(-Wall -Wextra -Wpedantic -Wnon-virtual-dtor -Woverloaded-virtual)
-endif()
+# nano-ros port (see UPSTREAM.toml): the header-only `tf2_eigen::tf2_eigen` target,
+# installed where upstream installs it (include/tf2_eigen). Its headers include
+# `geometry_msgs`, which a nano-ros build supplies from its own message packages;
+# the target does not link one, so the consumer's message package is the one
+# that compiles. With ament_cmake on the path the package exports the target
+# the ament way; without it, a plain CMake package config does the same, so
+# `find_package(tf2_eigen)` works in a colcon, rosup or plain CMake build alike.
 
-find_package(ament_cmake REQUIRED)
-find_package(geometry_msgs REQUIRED)
+find_package(ament_cmake QUIET)
 find_package(tf2 REQUIRED)
-find_package(tf2_ros REQUIRED)
-
-# Work around broken find module in AlmaLinux/RHEL eigen3-devel from PowerTools repo
-find_package(Eigen3 QUIET NO_MODULE)
-if(NOT Eigen3_FOUND)
-  find_package(Eigen3 REQUIRED)
-endif()
+find_package(Eigen3 REQUIRED NO_MODULE)
 
 add_library(tf2_eigen INTERFACE)
-target_link_libraries(tf2_eigen INTERFACE
-  ${geometry_msgs_TARGETS}
-  tf2::tf2
-  tf2_ros::tf2_ros)
+add_library(tf2_eigen::tf2_eigen ALIAS tf2_eigen)
 target_include_directories(tf2_eigen INTERFACE
   "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
-  "$<INSTALL_INTERFACE:include/${PROJECT_NAME}>")
-if(TARGET Eigen3::Eigen)
-  # TODO(sloretz) require target to exist when https://github.com/ros2/choco-packages/issues/19 is addressed
-  target_link_libraries(tf2_eigen INTERFACE Eigen3::Eigen)
-else()
-  target_include_directories(tf2_eigen INTERFACE ${Eigen3_INCLUDE_DIRS})
-endif()
-
+  "$<INSTALL_INTERFACE:include/tf2_eigen>")
+target_compile_features(tf2_eigen INTERFACE cxx_std_17)
+target_link_libraries(tf2_eigen INTERFACE tf2::tf2 Eigen3::Eigen)
 install(TARGETS tf2_eigen EXPORT export_tf2_eigen)
-install(DIRECTORY include/ DESTINATION include/${PROJECT_NAME})
 
-if(BUILD_TESTING)
-  find_package(ament_cmake_cppcheck REQUIRED)
-  find_package(ament_cmake_cpplint REQUIRED)
-  find_package(ament_cmake_lint_cmake REQUIRED)
-  find_package(ament_cmake_uncrustify REQUIRED)
+# The ported headers, exactly the manifest's (scripts/nros/check-port.py).
+set(_nros_headers
+# nros:headers-begin
+include/tf2_eigen/tf2_eigen.h
+include/tf2_eigen/tf2_eigen.hpp
+# nros:headers-end
+)
+foreach(_h IN LISTS _nros_headers)
+  get_filename_component(_d "${_h}" DIRECTORY)
+  string(REGEX REPLACE "^include/?" "" _d "${_d}")
+  install(FILES "${_h}" DESTINATION "include/tf2_eigen/${_d}")
+endforeach()
 
-  ament_cppcheck(LANGUAGE "c++")
-  ament_cpplint()
-  ament_lint_cmake()
-  ament_uncrustify(LANGUAGE "c++")
-
-  find_package(ament_cmake_gtest REQUIRED)
-
-  ament_add_gtest(tf2_eigen-test test/tf2_eigen-test.cpp)
-  if(TARGET tf2_eigen-test)
-    target_link_libraries(tf2_eigen-test
-      tf2_eigen
-      # Used, but not linked to test tf2_eigen's exports:
-      #   Eigen3::Eigen
-      #   ${geometry_msgs_TARGETS}
-      #   tf2::tf2
-      #   tf2_ros::tf2_ros
-    )
-  endif()
+if(ament_cmake_FOUND)
+  ament_export_include_directories("include/tf2_eigen")
+  ament_export_targets(export_tf2_eigen)
+  ament_export_dependencies(tf2 Eigen3)
+  ament_package()
+else()
+  include(CMakePackageConfigHelpers)
+  install(EXPORT export_tf2_eigen NAMESPACE tf2_eigen:: FILE tf2_eigenTargets.cmake
+    DESTINATION share/tf2_eigen/cmake)
+  file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/tf2_eigenConfig.cmake"
+    "include(CMakeFindDependencyMacro)\nfind_dependency(tf2)\nfind_dependency(Eigen3 NO_MODULE)\ninclude(\"\${CMAKE_CURRENT_LIST_DIR}/tf2_eigenTargets.cmake\")\n")
+  write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/tf2_eigenConfigVersion.cmake"
+    VERSION 0.25.24 COMPATIBILITY SameMajorVersion)
+  install(FILES "${CMAKE_CURRENT_BINARY_DIR}/tf2_eigenConfig.cmake"
+    "${CMAKE_CURRENT_BINARY_DIR}/tf2_eigenConfigVersion.cmake"
+    DESTINATION share/tf2_eigen/cmake)
 endif()
-
-ament_export_dependencies(
-  Eigen3
-  tf2
-  tf2_ros)
-
-# Export old-style CMake variables
-ament_export_include_directories("include/${PROJECT_NAME}")
-
-# Export modern CMake targets
-ament_export_targets(export_tf2_eigen)
-
-ament_package()
