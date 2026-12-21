@@ -26,100 +26,44 @@
 // ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 // POSSIBILITY OF SUCH DAMAGE.
 
-/** \file
- *  \brief Author: Tully Foote
- */
+// nano-ros: AUTHORED, standing for upstream's `tf2/convert.hpp` (geometry2
+// 0.25.24, see UPSTREAM.toml). It keeps the conversion
+// entry points every `tf2_*` conversion header implements: the generic
+// `toMsg` / `fromMsg` declarations and both `convert` overloads, which
+// dispatch exactly as upstream's do.
+//
+// Left out, because each reaches what nano-ros does not carry: `doTransform`,
+// `getTimestamp` and `getFrameId` (`tf2::Stamped`, `std::string`,
+// `std::chrono`), and the covariance helpers (`std::array`). Upstream asks
+// `rosidl_generator_traits::is_message` whether a type is a message; a
+// nano-ros message is a generated struct with a static `TYPE_NAME`, so that is
+// the question asked here, with no standard header, so this parses on every
+// target.
 
 #ifndef TF2__CONVERT_HPP_
 #define TF2__CONVERT_HPP_
 
-#include <algorithm>
-#include <array>
-#include <string>
-
-#include "geometry_msgs/msg/transform_stamped.hpp"
-#include "rosidl_runtime_cpp/traits.hpp"
-#include "tf2/exceptions.hpp"
 #include "tf2/impl/convert.hpp"
-#include "tf2/transform_datatypes.hpp"
 #include "tf2/visibility_control.h"
 
 namespace tf2
 {
-
-/**\brief The templated function expected to be able to do a transform
- *
- * This is the method which tf2 will use to try to apply a transform for any given datatype.
- * \param data_in[in] The data to be transformed.
- * \param data_out[inout] A reference to the output data. Note this can point to data in and the method should be mutation safe.
- * \param transform[in] The transform to apply to data_in to fill data_out.
- *
- * This method needs to be implemented by client library developers
- */
-template<class T>
-void doTransform(
-  const T & data_in, T & data_out,
-  const geometry_msgs::msg::TransformStamped & transform);
-
-/**\brief Get the timestamp from data
- * \param[in] t The data input.
- * \return The timestamp associated with the data.
- */
-template<class T>
-tf2::TimePoint getTimestamp(const T & t);
-
-/**\brief Get the frame_id from data
- * \param[in] t The data input.
- * \return The frame_id associated with the data.
- */
-template<class T>
-std::string getFrameId(const T & t);
-
-/**\brief Get the covariance matrix from data
- * \param[in] t The data input.
- * \return The covariance matrix associated with the data.
- */
-template<class T>
-std::array<std::array<double, 6>, 6> getCovarianceMatrix(const T & t);
-
-/**\brief Get the frame_id from data
- *
- * An implementation for Stamped<P> datatypes.
- *
- * \param[in] t The data input.
- * \return The frame_id associated with the data.
- */
-template<class P>
-tf2::TimePoint getTimestamp(const tf2::Stamped<P> & t)
+namespace nros_detail
 {
-  return t.stamp_;
-}
-
-/**\brief Get the frame_id from data
- *
- * An implementation for Stamped<P> datatypes.
- *
- * \param[in] t The data input.
- * \return The frame_id associated with the data.
- */
-template<class P>
-std::string getFrameId(const tf2::Stamped<P> & t)
+/// Is `T` a generated nano-ros message? Every one carries `TYPE_NAME`.
+template<class T>
+struct is_message
 {
-  return t.frame_id_;
-}
+private:
+  template<class U>
+  static char test(decltype(&U::TYPE_NAME));
+  template<class U>
+  static long test(...);
 
-/**\brief Get the covariance matrix from data
- *
- * An implementation for WithCovarianceStamped<P> datatypes.
- *
- * \param[in] c The data input.
- * \return The covariance matrix associated with the data.
- */
-template<class P>
-std::array<std::array<double, 6>, 6> getCovarianceMatrix(const tf2::WithCovarianceStamped<P> & t)
-{
-  return t.cov_mat_;
-}
+public:
+  static constexpr bool value = sizeof(test<T>(nullptr)) == sizeof(char);
+};
+}  // namespace nros_detail
 
 /**\brief Function that converts from one type to a ROS message type. It has to be
  * implemented by each data type in tf2_* (except ROS messages) as it is
@@ -149,8 +93,8 @@ void fromMsg(const A &, B & b);
 template<class A, class B>
 void convert(const A & a, B & b)
 {
-  impl::Converter<rosidl_generator_traits::is_message<A>::value,
-    rosidl_generator_traits::is_message<B>::value>::convert(a, b);
+  impl::Converter<nros_detail::is_message<A>::value,
+    nros_detail::is_message<B>::value>::convert(a, b);
 }
 
 template<class A>
@@ -159,44 +103,6 @@ void convert(const A & a1, A & a2)
   if (&a1 != &a2) {
     a2 = a1;
   }
-}
-
-/**\brief Function that converts from a row-major representation of a 6x6
- * covariance matrix to a nested array representation.
- * \param row_major A row-major array of 36 covariance values.
- * \return A nested array representation of 6x6 covariance values.
- */
-inline
-std::array<std::array<double, 6>, 6> covarianceRowMajorToNested(
-  const std::array<double, 36> & row_major)
-{
-  std::array<std::array<double, 6>, 6> nested_array;
-  std::array<double, 36>::const_iterator ss = row_major.begin();
-  for (std::array<double, 6> & dd : nested_array) {
-    std::copy_n(ss, dd.size(), dd.begin());
-    ss += dd.size();
-  }
-  return nested_array;
-}
-
-/**\brief Function that converts from a nested array representation of a 6x6
- * covariance matrix to a row-major representation.
- * \param nested_array A nested array representation of 6x6 covariance values.
- * \return A row-major array of 36 covariance values.
- */
-inline
-std::array<double, 36> covarianceNestedToRowMajor(
-  const std::array<std::array<double, 6>, 6> & nested_array)
-{
-  std::array<double, 36> row_major = {};
-  size_t counter = 0;
-  for (const auto & arr : nested_array) {
-    for (const double & val : arr) {
-      row_major[counter] = val;
-      counter++;
-    }
-  }
-  return row_major;
 }
 }  // namespace tf2
 

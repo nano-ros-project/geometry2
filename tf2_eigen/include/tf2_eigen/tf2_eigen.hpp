@@ -28,6 +28,24 @@
  *  \brief Author: Koji Terada
  */
 
+// nano-ros: AUTHORED, standing for upstream's `tf2_eigen/tf2_eigen.hpp`
+// (geometry2 0.25.24, see UPSTREAM.toml). Every function below is upstream's,
+// signature and body, in upstream's order, against nano-ros's generated
+// `geometry_msgs` types (upstream's field names) and the Eigen 3.4.0 that
+// `find_package(Eigen3)` resolves:
+//
+//   transformToEigen, eigenToTransform (Transform, TransformStamped)
+//   toMsg / fromMsg:  Point, Vector3 <-> Vector3d;  Quaternion <-> Quaterniond;
+//                     Pose <-> Affine3d, Isometry3d;  Twist, Accel <-> Matrix<double, 6, 1>
+//   toMsg2, and the `namespace Eigen` forwarders upstream adds for tf2::convert
+//
+// Left out: every `doTransform` specialization and every `tf2::Stamped<>`
+// conversion (PointStamped, QuaternionStamped, PoseStamped). Upstream includes
+// `tf2_ros/buffer.hpp` for them, which reaches `rclcpp`, and the stamped
+// types carry `std::string` frame ids and `std::chrono` stamps: the cut the
+// `tf2_geometry_msgs` port makes. The `geometry_msgs` includes are the ones
+// the kept functions name, where upstream reached several through `tf2_ros`.
+
 #ifndef TF2_EIGEN__TF2_EIGEN_HPP_
 #define TF2_EIGEN__TF2_EIGEN_HPP_
 
@@ -35,15 +53,14 @@
 
 #include "geometry_msgs/msg/accel.hpp"
 #include "geometry_msgs/msg/point.hpp"
-#include "geometry_msgs/msg/point_stamped.hpp"
-#include "geometry_msgs/msg/pose_stamped.hpp"
+#include "geometry_msgs/msg/pose.hpp"
 #include "geometry_msgs/msg/quaternion.hpp"
-#include "geometry_msgs/msg/quaternion_stamped.hpp"
+#include "geometry_msgs/msg/transform.hpp"
+#include "geometry_msgs/msg/transform_stamped.hpp"
 #include "geometry_msgs/msg/twist.hpp"
+#include "geometry_msgs/msg/vector3.hpp"
 
 #include "tf2/convert.hpp"
-#include "tf2_ros/buffer.hpp"
-#include "tf2_ros/buffer_interface.hpp"
 
 namespace tf2
 {
@@ -112,71 +129,6 @@ geometry_msgs::msg::TransformStamped eigenToTransform(const Eigen::Isometry3d & 
   return t;
 }
 
-/** \brief Apply a geometry_msgs TransformStamped to an Eigen-specific Vector3d type.
- * This function is a specialization of the doTransform template defined in tf2/convert.h,
- * although it can not be used in tf2_ros::BufferInterface::transform because this
- * functions rely on the existence of a time stamp and a frame id in the type which should
- * get transformed.
- * \param t_in The vector to transform, as a Eigen Vector3d data type.
- * \param t_out The transformed vector, as a Eigen Vector3d data type.
- * \param transform The timestamped transform to apply, as a TransformStamped message.
- */
-template<>
-inline
-void doTransform(
-  const Eigen::Vector3d & t_in,
-  Eigen::Vector3d & t_out,
-  const geometry_msgs::msg::TransformStamped & transform)
-{
-  t_out = Eigen::Vector3d(transformToEigen(transform) * t_in);
-}
-
-/** \brief Apply a geometry_msgs TransformStamped to a 6-long Eigen vector.
- * Useful for transforming wrenches or twists.
- * Wrench: (force-x, force-y, force-z, torque-x, torque-y, torque-z)
- * Twist: (ang. vel. x, ang. vel. y, ang. vel. z, trans. vel. x, trans. vel. y, trans. vel. z)
- * This function is a specialization of the doTransform template defined in tf2/convert.h,
- * although it can not be used in tf2_ros::BufferInterface::transform because this
- * functions rely on the existence of a time stamp and a frame id in the type which should
- * get transformed.
- * \param t_in The vector to transform. Must be 6-long.
- * \param t_out The transformed vector. Will be 6-long.
- * \param transform The timestamped transform to apply, as a TransformStamped message.
- */
-template<>
-inline
-void doTransform(
-  const Eigen::VectorXd & t_in,
-  Eigen::VectorXd & t_out,
-  const geometry_msgs::msg::TransformStamped & transform)
-{
-  // References:
-  // https://core.ac.uk/download/pdf/154240607.pdf
-  // http://hades.mech.northwestern.edu/images/7/7f/MR.pdf Eq'n 3.83
-
-  Eigen::Isometry3d affine_transform = tf2::transformToEigen(transform);
-
-  // Build the 6x6 transformation matrix
-  Eigen::MatrixXd twist_transform(6, 6);
-  // upper left 3x3 block is the rotation part
-  twist_transform.block(0, 0, 3, 3) = affine_transform.rotation();
-  // upper right 3x3 block is all zeros
-  twist_transform.block(0, 3, 3, 3) = Eigen::MatrixXd::Zero(3, 3);
-  // lower left 3x3 block is tricky. See https://core.ac.uk/download/pdf/154240607.pdf
-  Eigen::MatrixXd pos_vector_3x3(3, 3);
-  // Disable formatting checks so the matrix remains human-readable
-  /* *INDENT-OFF* */
-  pos_vector_3x3 << 0, -affine_transform.translation().z(), affine_transform.translation().y(),
-                    affine_transform.translation().z(), 0, -affine_transform.translation().x(),
-                    -affine_transform.translation().y(), affine_transform.translation().x(), 0;
-  /* *INDENT-ON* */
-  twist_transform.block(3, 0, 3, 3) = pos_vector_3x3 * affine_transform.rotation();
-  // lower right 3x3 block is the rotation part
-  twist_transform.block(3, 3, 3, 3) = affine_transform.rotation();
-
-  t_out = twist_transform * t_in;
-}
-
 /** \brief Convert a Eigen Vector3d type to a Point message.
  * This function is a specialization of the toMsg template defined in tf2/convert.h.
  * \param in The timestamped Eigen Vector3d to convert.
@@ -232,82 +184,6 @@ void fromMsg(const geometry_msgs::msg::Vector3 & msg, Eigen::Vector3d & out)
   out.z() = msg.z;
 }
 
-/** \brief Apply a geometry_msgs TransformStamped to an Eigen-specific Vector3d type.
- * This function is a specialization of the doTransform template defined in tf2/convert.h.
- * \param t_in The vector to transform, as a timestamped Eigen Vector3d data type.
- * \param t_out The transformed vector, as a timestamped Eigen Vector3d data type.
- * \param transform The timestamped transform to apply, as a TransformStamped message.
- */
-template<>
-inline
-void doTransform(
-  const tf2::Stamped<Eigen::Vector3d> & t_in,
-  tf2::Stamped<Eigen::Vector3d> & t_out,
-  const geometry_msgs::msg::TransformStamped & transform)
-{
-  t_out = tf2::Stamped<Eigen::Vector3d>(
-    transformToEigen(transform) * t_in,
-    tf2_ros::fromMsg(transform.header.stamp),
-    transform.header.frame_id);
-}
-
-/** \brief Convert a stamped Eigen Vector3d type to a PointStamped message.
- * This function is a specialization of the toMsg template defined in tf2/convert.h.
- * \param in The timestamped Eigen Vector3d to convert.
- * \return The vector converted to a PointStamped message.
- */
-inline
-geometry_msgs::msg::PointStamped toMsg(const tf2::Stamped<Eigen::Vector3d> & in)
-{
-  geometry_msgs::msg::PointStamped msg;
-  msg.header.stamp = tf2_ros::toMsg(in.stamp_);
-  msg.header.frame_id = in.frame_id_;
-  msg.point = toMsg(static_cast<const Eigen::Vector3d &>(in));
-  return msg;
-}
-
-/** \brief Convert a PointStamped message type to a stamped Eigen-specific Vector3d type.
- * This function is a specialization of the fromMsg template defined in tf2/convert.h
- * \param msg The PointStamped message to convert.
- * \param out The point converted to a timestamped Eigen Vector3d.
- */
-inline
-void fromMsg(const geometry_msgs::msg::PointStamped & msg, tf2::Stamped<Eigen::Vector3d> & out)
-{
-  out.stamp_ = tf2_ros::fromMsg(msg.header.stamp);
-  out.frame_id_ = msg.header.frame_id;
-  fromMsg(msg.point, static_cast<Eigen::Vector3d &>(out));
-}
-
-/** \brief Apply a geometry_msgs Transform to an Eigen Affine3d transform.
- * This function is a specialization of the doTransform template defined in tf2/convert.h,
- * although it can not be used in tf2_ros::BufferInterface::transform because this
- * function relies on the existence of a time stamp and a frame id in the type which should
- * get transformed.
- * \param t_in The frame to transform, as a Eigen Affine3d transform.
- * \param t_out The transformed frame, as a Eigen Affine3d transform.
- * \param transform The timestamped transform to apply, as a TransformStamped message.
- */
-template<>
-inline
-void doTransform(
-  const Eigen::Affine3d & t_in,
-  Eigen::Affine3d & t_out,
-  const geometry_msgs::msg::TransformStamped & transform)
-{
-  t_out = Eigen::Affine3d(transformToEigen(transform) * t_in);
-}
-
-template<>
-inline
-void doTransform(
-  const Eigen::Isometry3d & t_in,
-  Eigen::Isometry3d & t_out,
-  const geometry_msgs::msg::TransformStamped & transform)
-{
-  t_out = Eigen::Isometry3d(transformToEigen(transform) * t_in);
-}
-
 /** \brief Convert a Eigen Quaterniond type to a Quaternion message.
  * This function is a specialization of the toMsg template defined in tf2/convert.h.
  * \param in The Eigen Quaterniond to convert.
@@ -333,75 +209,6 @@ inline
 void fromMsg(const geometry_msgs::msg::Quaternion & msg, Eigen::Quaterniond & out)
 {
   out = Eigen::Quaterniond(msg.w, msg.x, msg.y, msg.z);
-}
-
-/** \brief Apply a geometry_msgs TransformStamped to an Eigen-specific Quaterniond type.
- * This function is a specialization of the doTransform template defined in tf2/convert.h,
- * although it can not be used in tf2_ros::BufferInterface::transform because this
- * functions rely on the existence of a time stamp and a frame id in the type which should
- * get transformed.
- * \param t_in The vector to transform, as a Eigen Quaterniond data type.
- * \param t_out The transformed vector, as a Eigen Quaterniond data type.
- * \param transform The timestamped transform to apply, as a TransformStamped message.
- */
-template<>
-inline
-void doTransform(
-  const Eigen::Quaterniond & t_in,
-  Eigen::Quaterniond & t_out,
-  const geometry_msgs::msg::TransformStamped & transform)
-{
-  Eigen::Quaterniond t;
-  fromMsg(transform.transform.rotation, t);
-  t_out = t * t_in;
-}
-
-/** \brief Convert a stamped Eigen Quaterniond type to a QuaternionStamped message.
- * This function is a specialization of the toMsg template defined in tf2/convert.h.
- * \param in The timestamped Eigen Quaterniond to convert.
- * \return The quaternion converted to a QuaternionStamped message.
- */
-inline
-geometry_msgs::msg::QuaternionStamped toMsg(const Stamped<Eigen::Quaterniond> & in)
-{
-  geometry_msgs::msg::QuaternionStamped msg;
-  msg.header.stamp = tf2_ros::toMsg(in.stamp_);
-  msg.header.frame_id = in.frame_id_;
-  msg.quaternion = toMsg(static_cast<const Eigen::Quaterniond &>(in));
-  return msg;
-}
-
-/** \brief Convert a QuaternionStamped message type to a stamped Eigen-specific Quaterniond type.
- * This function is a specialization of the fromMsg template defined in tf2/convert.h
- * \param msg The QuaternionStamped message to convert.
- * \param out The quaternion converted to a timestamped Eigen Quaterniond.
- */
-inline
-void fromMsg(const geometry_msgs::msg::QuaternionStamped & msg, Stamped<Eigen::Quaterniond> & out)
-{
-  out.frame_id_ = msg.header.frame_id;
-  out.stamp_ = tf2_ros::fromMsg(msg.header.stamp);
-  fromMsg(msg.quaternion, static_cast<Eigen::Quaterniond &>(out));
-}
-
-/** \brief Apply a geometry_msgs TransformStamped to an Eigen-specific Quaterniond type.
- * This function is a specialization of the doTransform template defined in tf2/convert.h.
- * \param t_in The vector to transform, as a timestamped Eigen Quaterniond data type.
- * \param t_out The transformed vector, as a timestamped Eigen Quaterniond data type.
- * \param transform The timestamped transform to apply, as a TransformStamped message.
- */
-template<>
-inline
-void doTransform(
-  const tf2::Stamped<Eigen::Quaterniond> & t_in,
-  tf2::Stamped<Eigen::Quaterniond> & t_out,
-  const geometry_msgs::msg::TransformStamped & transform)
-{
-  t_out.frame_id_ = transform.header.frame_id;
-  t_out.stamp_ = tf2_ros::fromMsg(transform.header.stamp);
-  doTransform(
-    static_cast<const Eigen::Quaterniond &>(t_in),
-    static_cast<Eigen::Quaterniond &>(t_out), transform);
 }
 
 /** \brief Convert a Eigen Affine3d transform type to a Pose message.
@@ -563,94 +370,6 @@ void fromMsg(const geometry_msgs::msg::Accel & msg, Eigen::Matrix<double, 6, 1> 
   out[3] = msg.angular.x;
   out[4] = msg.angular.y;
   out[5] = msg.angular.z;
-}
-
-/** \brief Apply a geometry_msgs TransformStamped to an Eigen Affine3d transform.
- * This function is a specialization of the doTransform template defined in tf2/convert.h,
- * although it can not be used in tf2_ros::BufferInterface::transform because this
- * function relies on the existence of a time stamp and a frame id in the type which should
- * get transformed.
- * \param t_in The frame to transform, as a timestamped Eigen Affine3d transform.
- * \param t_out The transformed frame, as a timestamped Eigen Affine3d transform.
- * \param transform The timestamped transform to apply, as a TransformStamped message.
- */
-template<>
-inline
-void doTransform(
-  const tf2::Stamped<Eigen::Affine3d> & t_in,
-  tf2::Stamped<Eigen::Affine3d> & t_out,
-  const geometry_msgs::msg::TransformStamped & transform)
-{
-  t_out = tf2::Stamped<Eigen::Affine3d>(
-    transformToEigen(transform) * t_in, tf2_ros::fromMsg(
-      transform.header.stamp), transform.header.frame_id);
-}
-
-/** \brief Apply a geometry_msgs TransformStamped to an Eigen Isometry transform.
- * This function is a specialization of the doTransform template defined in tf2/convert.h,
- * although it can not be used in tf2_ros::BufferInterface::transform because this
- * function relies on the existence of a time stamp and a frame id in the type which should
- * get transformed.
- * \param t_in The frame to transform, as a timestamped Eigen Isometry transform.
- * \param t_out The transformed frame, as a timestamped Eigen Isometry transform.
- * \param transform The timestamped transform to apply, as a TransformStamped message.
- */
-template<>
-inline
-void doTransform(
-  const tf2::Stamped<Eigen::Isometry3d> & t_in,
-  tf2::Stamped<Eigen::Isometry3d> & t_out,
-  const geometry_msgs::msg::TransformStamped & transform)
-{
-  t_out = tf2::Stamped<Eigen::Isometry3d>(
-    transformToEigen(transform) * t_in, tf2_ros::fromMsg(
-      transform.header.stamp), transform.header.frame_id);
-}
-
-/** \brief Convert a stamped Eigen Affine3d transform type to a Pose message.
- * This function is a specialization of the toMsg template defined in tf2/convert.h.
- * \param in The timestamped Eigen Affine3d to convert.
- * \return The Eigen transform converted to a PoseStamped message.
- */
-inline
-geometry_msgs::msg::PoseStamped toMsg(const tf2::Stamped<Eigen::Affine3d> & in)
-{
-  geometry_msgs::msg::PoseStamped msg;
-  msg.header.stamp = tf2_ros::toMsg(in.stamp_);
-  msg.header.frame_id = in.frame_id_;
-  msg.pose = toMsg(static_cast<const Eigen::Affine3d &>(in));
-  return msg;
-}
-
-inline
-geometry_msgs::msg::PoseStamped toMsg(const tf2::Stamped<Eigen::Isometry3d> & in)
-{
-  geometry_msgs::msg::PoseStamped msg;
-  msg.header.stamp = tf2_ros::toMsg(in.stamp_);
-  msg.header.frame_id = in.frame_id_;
-  msg.pose = toMsg(static_cast<const Eigen::Isometry3d &>(in));
-  return msg;
-}
-
-/** \brief Convert a Pose message transform type to a stamped Eigen Affine3d.
- * This function is a specialization of the toMsg template defined in tf2/convert.h.
- * \param msg The PoseStamped message to convert.
- * \param out The pose converted to a timestamped Eigen Affine3d.
- */
-inline
-void fromMsg(const geometry_msgs::msg::PoseStamped & msg, tf2::Stamped<Eigen::Affine3d> & out)
-{
-  out.stamp_ = tf2_ros::fromMsg(msg.header.stamp);
-  out.frame_id_ = msg.header.frame_id;
-  fromMsg(msg.pose, static_cast<Eigen::Affine3d &>(out));
-}
-
-inline
-void fromMsg(const geometry_msgs::msg::PoseStamped & msg, tf2::Stamped<Eigen::Isometry3d> & out)
-{
-  out.stamp_ = tf2_ros::fromMsg(msg.header.stamp);
-  out.frame_id_ = msg.header.frame_id;
-  fromMsg(msg.pose, static_cast<Eigen::Isometry3d &>(out));
 }
 
 }  // namespace tf2

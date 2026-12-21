@@ -12,25 +12,33 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// nano-ros: AUTHORED, standing for upstream's `tf2/impl/utils.hpp` (geometry2
+// 0.25.24, see UPSTREAM.toml). `getEulerYPR` and `getYaw` are
+// upstream's arithmetic unchanged, so a ported node computes the same angles
+// it computes on ROS.
+//
+// Left out, because each reaches what nano-ros does not carry: the
+// `toQuaternion` overloads for `geometry_msgs::msg::QuaternionStamped` and
+// `tf2::Stamped<T>`, and the generic one that converts through
+// `QuaternionStamped` (all need `tf2/transform_datatypes.hpp`, i.e.
+// `std::string` and `std::chrono`). So `tf2::getYaw` takes a `tf2::Quaternion`
+// or a `geometry_msgs::msg::Quaternion`, which is what a call site such as
+// `tf2::getYaw(pose.orientation)` passes.
+
 #ifndef TF2__IMPL__UTILS_HPP_
 #define TF2__IMPL__UTILS_HPP_
 
 #include <tf2/convert.hpp>
-#include <tf2/transform_datatypes.hpp>
 #include <tf2/LinearMath/Quaternion.hpp>
 #include <geometry_msgs/msg/quaternion.hpp>
-#include <geometry_msgs/msg/quaternion_stamped.hpp>
-
 
 namespace tf2
 {
-
 // Forward declare functions needed in this header
 void fromMsg(const geometry_msgs::msg::Quaternion & in, tf2::Quaternion & out);
 
 namespace impl
 {
-
 /** Function needed for the generalization of toQuaternion
  * \param q a tf2::Quaternion
  * \return a copy of the same quaternion
@@ -51,42 +59,6 @@ tf2::Quaternion toQuaternion(const geometry_msgs::msg::Quaternion & q)
   tf2::Quaternion res;
   fromMsg(q, res);
   return res;
-}
-
-/** Function needed for the generalization of toQuaternion
- * \param q a geometry_msgs::msg::QuaternionStamped
- * \return a copy of the same quaternion as a tf2::Quaternion
- */
-inline
-tf2::Quaternion toQuaternion(const geometry_msgs::msg::QuaternionStamped & q)
-{
-  tf2::Quaternion res;
-  fromMsg(q.quaternion, res);
-  return res;
-}
-
-/** Function needed for the generalization of toQuaternion
- * \param t some tf2::Stamped object
- * \return a copy of the same quaternion as a tf2::Quaternion
- */
-template<typename T>
-tf2::Quaternion toQuaternion(const tf2::Stamped<T> & t)
-{
-  geometry_msgs::msg::QuaternionStamped q = toMsg<tf2::Stamped<T>,
-      geometry_msgs::msg::QuaternionStamped>(t);
-  return toQuaternion(q);
-}
-
-/** Generic version of toQuaternion. It tries to convert the argument
- * to a geometry_msgs::msg::Quaternion
- * \param t some object
- * \return a copy of the same quaternion as a tf2::Quaternion
- */
-template<typename T>
-tf2::Quaternion toQuaternion(const T & t)
-{
-  geometry_msgs::msg::Quaternion q = toMsg<T, geometry_msgs::msg::QuaternionStamped>(t);
-  return toQuaternion(q);
 }
 
 /** The code below is blatantly copied from urdfdom_headers
@@ -167,4 +139,5 @@ double getYaw(const tf2::Quaternion & q)
 
 }  // namespace impl
 }  // namespace tf2
+
 #endif  // TF2__IMPL__UTILS_HPP_
